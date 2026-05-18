@@ -1,0 +1,66 @@
+version: '3.8'
+
+services:
+  # Stage 1: Download the raw OSM pbf file if it doesn't exist
+  tile-download:
+    image: alpine:latest
+    container_name: tile-download
+    volumes:
+      - osm-data:/data
+    command: >
+      sh -c "
+      if [ ! -f /data/region.osm.pbf ]; then
+        echo 'Downloading map data for Tile Server...';
+        apk add --no-cache wget &&
+        wget -O /data/region.osm.pbf http://download.geofabrik.de/europe/iceland-latest.osm.pbf &&
+        echo 'Download complete!';
+      else
+        echo 'OSM data already downloaded.';
+      fi
+      "
+    restart: "no"
+
+  # Stage 2: Import data into the PostgreSQL database inside the volume
+  tile-import:
+    image: overv/openstreetmap-tile-server:latest
+    container_name: tile-import
+    volumes:
+      - osm-data:/data
+    # Maps the downloaded file directly to what overv expects internally
+    entrypoint: /bin/sh
+    command: >
+      -c "
+      if [ ! -d /data/database/base ]; then
+        echo 'Starting heavy PostGIS database import...';
+        cp /data/region.osm.pbf /data/region.osm.pbf.import &&
+        /run.sh import;
+        echo 'Import complete!';
+      else
+        echo 'Database already populated. Skipping import.';
+      fi
+      "
+    depends_on:
+      tile-download:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # Stage 3: Serve the slippy map and raster tile API
+  tile-server:
+    image: overv/openstreetmap-tile-server:latest
+    container_name: tile-server
+    restart: unless-stopped
+    volumes:
+      - osm-data:/data
+    command: run
+    # Gives Postgres a bit more shared memory to render tiles faster
+    shm_size: '1gb' 
+    depends_on:
+      tile-import:
+        condition: service_completed_successfully
+    labels:
+      - "coolify.managed=true"
+      - "coolify.port=80"
+
+volumes:
+  osm-data:
+    driver: local
